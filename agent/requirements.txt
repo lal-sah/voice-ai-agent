@@ -1,0 +1,6 @@
+# LiveKit Agents 1.x + OpenAI plugin (STT + LLM + TTS) + VAD/turn detection.
+# The Agents API moves fast; if a newer major installs, verify the imports in
+# agent.py against that version.
+livekit-agents[openai,silero,turn-detector]~=1.0
+python-dotenv==1.0.1
+httpx==0.28.1

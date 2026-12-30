@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.pyc
+*.db
+reservations.db
+node_modules/
+dist/
+.venv/
+.pytest_cache/
+.idea
+

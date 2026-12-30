@@ -1,0 +1,82 @@
+name: annapurna
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: reservations
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  livekit:
+    image: livekit/livekit-server:latest
+    # --dev uses the fixed devkey/secret below. Replace with a config file +
+    # real keys + TURN for production.
+    command: --dev --bind 0.0.0.0
+    ports:
+      - "7880:7880"       # signaling (ws) — the browser connects here
+      - "7881:7881"       # rtc tcp
+      - "7882:7882/udp"   # rtc udp
+    environment:
+      LIVEKIT_KEYS: "devkey: secret"
+
+  reservation-api:
+    build: ./reservation-api
+    environment:
+      RESV_DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/reservations
+      RESV_SEED_CSV_PATH: /app/data/restaurants.csv
+    volumes:
+      - ./data:/app/data:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  token-server:
+    build: ./token-server
+    environment:
+      LIVEKIT_URL: ws://localhost:7880        # host-facing URL handed to the browser
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: secret
+      CORS_ORIGINS: "*"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - livekit
+
+  agent:
+    build: ./agent
+    environment:
+      LIVEKIT_URL: ws://livekit:7880          # internal URL the worker registers on
+      LIVEKIT_API_KEY: devkey
+      LIVEKIT_API_SECRET: secret
+      RESERVATION_API_URL: http://reservation-api:8000
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
+      OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-gpt-4o-transcribe}
+      OPENAI_TTS_MODEL: ${OPENAI_TTS_MODEL:-gpt-4o-mini-tts}
+      OPENAI_TTS_VOICE: ${OPENAI_TTS_VOICE:-alloy}
+    depends_on:
+      - livekit
+      - reservation-api
+
+  web:
+    build:
+      context: ./web
+      args:
+        VITE_TOKEN_SERVER_URL: http://localhost:8080
+    ports:
+      - "3000:80"
+    depends_on:
+      - token-server
+
+volumes:
+  pgdata:

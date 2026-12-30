@@ -1,0 +1,127 @@
+# Annapurna — voice AI restaurant reservation agent
+
+A production-oriented, self-hosted voice agent that takes restaurant reservations
+over a web browser, following this flow:
+
+> greet → ask the caller's name → ask their city → list restaurants + cuisines →
+> pick a cuisine → read ranked options (rating, reviews, avg price) → pick one →
+> ask party size → check availability → confirm → **book**.
+
+The pipeline is all **OpenAI** behind a single API key — STT (`gpt-4o-transcribe`),
+the **GPT‑4o** dialog brain (tool-calling), and TTS; the real-time loop runs on
+**self-hosted LiveKit** with **Silero VAD** + turn detection; reservations live in
+a **FastAPI + PostgreSQL** service seeded from your `restaurants.csv`.
+
+## Decisions baked in (you were asleep — all swappable)
+
+You chose **web app + open-source self-hosted + production-ready**, and asked to
+run everything on your **OpenAI** key:
+
+- **STT + LLM + TTS = OpenAI** (one key) via the LiveKit `openai` plugin. To go
+  fully self-hosted later, swap the plugins in `agent/agent.py` for
+  `faster-whisper` + `Piper`/`Kokoro` on a GPU.
+- **LiveKit self-hosted** (runs in compose), **Postgres** for storage.
+- Lower latency alternative, if you want it: OpenAI's **Realtime API**
+  (speech-to-speech) via `openai.realtime.RealtimeModel` — one model instead of
+  the STT→LLM→TTS chain. Tools still work; I can switch to it on request.
+
+## Repository layout
+
+```
+reservation-api/   FastAPI + SQLAlchemy: seeds the CSV, exposes the 4 tools, bookings
+agent/             LiveKit Agents worker: OpenAI STT → GPT(tools) → OpenAI TTS
+token-server/      Mints LiveKit JWTs for the browser
+web/               React + LiveKit SDK: mic + live transcript
+data/              restaurants.csv (seed data)
+docker-compose.yml One command to run the whole stack
+```
+
+## Prerequisites
+
+- Docker + Docker Compose
+- An **OpenAI** API key (covers STT, LLM, and TTS)
+
+## Run it
+
+```bash
+cp .env.example .env         # then paste in your OpenAI key
+docker compose up --build
+```
+
+Then open **http://localhost:3000**, click **Start call**, allow the microphone,
+and talk. (Chrome/Edge recommended for mic + WebRTC.)
+
+Service ports: web `3000`, token server `8080`, reservation API `8000`
+(`/docs` for Swagger), LiveKit `7880`, Postgres `5432`.
+
+> Defaults: `OPENAI_MODEL=gpt-4o`, `OPENAI_STT_MODEL=gpt-4o-transcribe`,
+> `OPENAI_TTS_MODEL=gpt-4o-mini-tts`, `OPENAI_TTS_VOICE=alloy` — override in `.env`.
+
+## Test it
+
+**Reservation logic (no keys, no voice needed) — this is verified and passing:**
+
+```bash
+cd reservation-api
+pip install -r requirements.txt
+pytest -q          # 5 tests: find/filter, details, availability, booking, overbooking
+```
+
+**The tools directly (with the stack up):**
+
+```bash
+curl -s localhost:8000/tools/find_restaurants -H 'content-type: application/json' \
+  -d '{"city":"Austin"}' | jq
+curl -s localhost:8000/tools/find_restaurants -H 'content-type: application/json' \
+  -d '{"city":"Austin","cuisine":"Japanese"}' | jq
+curl -s localhost:8000/bookings | jq      # see what the agent booked
+```
+
+**The voice flow:** open the web app and run the scripted conversation end to end.
+Bookings you make by voice show up at `GET /bookings`.
+
+## How availability/booking works (and its honest limits)
+
+Your CSV has no real availability or hours, so this layer is **synthetic but
+consistent**: a slot's capacity = `seating_capacity × 0.85` (a default is used
+when capacity is missing), confirmed bookings consume it, and `book_table`
+re-checks under a Postgres advisory lock so two callers can't overbook the same
+slot. Swap `reservation-api/app/availability.py` for a real provider
+(OpenTable/Resy) later without touching the agent.
+
+## What's verified vs. what you should check first run
+
+- **Verified here:** the reservation API — all 5 tests pass; the CSV seeds; find/
+  rank/filter, availability, booking, and overbooking all behave. All Python is
+  syntax-checked.
+- **Not runnable in my sandbox (needs your keys + mic), check on first run:**
+  the LiveKit agent pipeline and the browser client. Two version notes, because
+  these SDKs move fast:
+  - **`agent/agent.py`** targets **LiveKit Agents 1.x** (`AgentSession`,
+    `Agent`, `@function_tool`). If `pip` pulls a different major, reconcile the
+    imports — the pipeline shape is unchanged.
+  - **`web/`** uses `@livekit/components-react` 2.x (`useVoiceAssistant`,
+    `useCombinedTranscriptions`). Verify hook names against the installed version.
+  - Confirm the OpenAI model ids in `.env` are current (STT `gpt-4o-transcribe`,
+    LLM `gpt-4o`, TTS `gpt-4o-mini-tts`).
+
+## Production hardening (scaffolded, tighten before real traffic)
+
+- **Scale:** run multiple `agent` workers (stateless; LiveKit load-balances jobs).
+- **Auth:** put the token server behind your login so only signed-in users get a
+  token; lock `CORS_ORIGINS` to your domain.
+- **LiveKit:** replace `--dev` keys with generated keys + a config file + TURN for
+  real networks; terminate TLS (wss/https) at your ingress.
+- **Secrets:** move keys out of `.env` into a secret manager.
+- **Observability:** the reservation API logs each tool call; add request IDs,
+  per-turn latency metrics, and store transcripts (LiveKit emits them) for QA.
+- **Data:** Postgres is wired; add migrations (Alembic) before you evolve the schema.
+
+## The four tools (reservation API)
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /tools/find_restaurants` | count + cuisines for a city, or a rating-ranked list for a cuisine |
+| `POST /tools/restaurant_details` | full details for one restaurant |
+| `POST /tools/check_availability` | is a table for N free at a slot |
+| `POST /tools/book_table` | book (confirm first), returns a confirmation id |
