@@ -1,9 +1,19 @@
 """Annapurna — a LiveKit Agents voice worker for restaurant reservations.
 
-Pipeline: OpenAI STT -> OpenAI (GPT, LLM + tools) -> OpenAI TTS, with Silero VAD
-and LiveKit turn detection for natural, interruptible turns. The LLM calls the
-function tools below, which proxy to the FastAPI reservation service.
-(One OPENAI_API_KEY covers all three stages.)
+Pipeline: STT -> LLM (GPT, + tools) -> TTS, with Silero VAD and LiveKit turn
+detection for natural, interruptible turns. The LLM calls the function tools
+below, which proxy to the FastAPI reservation service.
+
+STT and TTS are each switchable between two providers via env vars:
+  STT_PROVIDER / TTS_PROVIDER = "openai"  -> OpenAI cloud (default)
+                              = "local"   -> self-hosted, OpenAI-compatible
+                                             endpoints (Parakeet-MLX STT,
+                                             Kokoro-FastAPI TTS) running on the
+                                             host. In Docker, the host is
+                                             reached at host.docker.internal.
+The LLM always uses OpenAI (gpt-4o) so it can run on complimentary daily tokens.
+Because every stage speaks the OpenAI API, the local path is just a base_url
+swap on the same `openai` plugin — no extra plugins, one code path.
 
 NOTE: the LiveKit Agents API evolves quickly. This targets the 1.x line
 (AgentSession / Agent / function_tool). If `pip install` pulls a different major,
@@ -34,10 +44,51 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("annapurna")
 
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")          # the dialog brain
+# --- Provider selection (per stage) ---
+STT_PROVIDER = os.getenv("STT_PROVIDER", "openai").lower()  # "openai" | "local"
+TTS_PROVIDER = os.getenv("TTS_PROVIDER", "openai").lower()  # "openai" | "local"
+
+# --- OpenAI (cloud) ---
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")          # the dialog brain (always OpenAI)
 OPENAI_STT_MODEL = os.getenv("OPENAI_STT_MODEL", "gpt-4o-transcribe")
 OPENAI_TTS_MODEL = os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
 OPENAI_TTS_VOICE = os.getenv("OPENAI_TTS_VOICE", "alloy")   # alloy, echo, shimmer, ...
+
+# --- Local, self-hosted, OpenAI-compatible endpoints (run natively on the Mac) ---
+# Whisper-large-v3 (MLX) via mlx-openai-server (port 8816, /v1/audio/transcriptions).
+LOCAL_STT_BASE_URL = os.getenv("LOCAL_STT_BASE_URL", "http://host.docker.internal:8816/v1")
+LOCAL_STT_MODEL = os.getenv("LOCAL_STT_MODEL", "whisper")    # must match the server's --served-model-name
+# Kokoro via Kokoro-FastAPI (default port 8880, /v1/audio/speech).
+LOCAL_TTS_BASE_URL = os.getenv("LOCAL_TTS_BASE_URL", "http://host.docker.internal:8880/v1")
+LOCAL_TTS_MODEL = os.getenv("LOCAL_TTS_MODEL", "kokoro")
+LOCAL_TTS_VOICE = os.getenv("LOCAL_TTS_VOICE", "af_alloy")   # Kokoro voices: af_*, am_*, bf_*, ...
+
+
+def _build_stt():
+    if STT_PROVIDER == "local":
+        log.info("STT provider: local (%s @ %s)", LOCAL_STT_MODEL, LOCAL_STT_BASE_URL)
+        return openai.STT(
+            model=LOCAL_STT_MODEL,
+            base_url=LOCAL_STT_BASE_URL,
+            api_key=os.getenv("LOCAL_STT_API_KEY", "not-needed"),
+        )
+    log.info("STT provider: openai (%s)", OPENAI_STT_MODEL)
+    return openai.STT(model=OPENAI_STT_MODEL)
+
+
+def _build_tts():
+    if TTS_PROVIDER == "local":
+        log.info("TTS provider: local (%s, voice=%s @ %s)",
+                 LOCAL_TTS_MODEL, LOCAL_TTS_VOICE, LOCAL_TTS_BASE_URL)
+        return openai.TTS(
+            model=LOCAL_TTS_MODEL,
+            voice=LOCAL_TTS_VOICE,
+            base_url=LOCAL_TTS_BASE_URL,
+            api_key=os.getenv("LOCAL_TTS_API_KEY", "not-needed"),
+            response_format="wav",  # Kokoro-FastAPI streams wav cleanly
+        )
+    log.info("TTS provider: openai (%s, voice=%s)", OPENAI_TTS_MODEL, OPENAI_TTS_VOICE)
+    return openai.TTS(model=OPENAI_TTS_MODEL, voice=OPENAI_TTS_VOICE)
 
 
 def _fmt_find(data: dict) -> str:
@@ -104,9 +155,9 @@ class ReservationAgent(Agent):
 async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
     session = AgentSession(
-        stt=openai.STT(model=OPENAI_STT_MODEL),
+        stt=_build_stt(),
         llm=openai.LLM(model=OPENAI_MODEL),
-        tts=openai.TTS(model=OPENAI_TTS_MODEL, voice=OPENAI_TTS_VOICE),
+        tts=_build_tts(),
         vad=silero.VAD.load(),
         **({"turn_detection": _TURN} if _TURN is not None else {}),
     )

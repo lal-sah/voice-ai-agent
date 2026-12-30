@@ -17,9 +17,12 @@ a **FastAPI + PostgreSQL** service seeded from your `restaurants.csv`.
 You chose **web app + open-source self-hosted + production-ready**, and asked to
 run everything on your **OpenAI** key:
 
-- **STT + LLM + TTS = OpenAI** (one key) via the LiveKit `openai` plugin. To go
-  fully self-hosted later, swap the plugins in `agent/agent.py` for
-  `faster-whisper` + `Piper`/`Kokoro` on a GPU.
+- **LLM = OpenAI GPT‑4o** always (so it runs on your complimentary daily tokens).
+- **STT + TTS are switchable per stage** via `STT_PROVIDER` / `TTS_PROVIDER`:
+  `openai` (cloud, the default) or `local` (self-hosted on your Mac — Parakeet‑MLX
+  for STT, Kokoro for TTS). Both paths use the same LiveKit `openai` plugin; local
+  is just a `base_url` swap, so there's one code path, not two. See
+  **“Running STT/TTS locally on your Mac”** below.
 - **LiveKit self-hosted** (runs in compose), **Postgres** for storage.
 - Lower latency alternative, if you want it: OpenAI's **Realtime API**
   (speech-to-speech) via `openai.realtime.RealtimeModel` — one model instead of
@@ -29,17 +32,19 @@ run everything on your **OpenAI** key:
 
 ```
 reservation-api/   FastAPI + SQLAlchemy: seeds the CSV, exposes the 4 tools, bookings
-agent/             LiveKit Agents worker: OpenAI STT → GPT(tools) → OpenAI TTS
+agent/             LiveKit Agents worker: STT → GPT(tools) → TTS, provider-switchable
 token-server/      Mints LiveKit JWTs for the browser
 web/               React + LiveKit SDK: mic + live transcript
 data/              restaurants.csv (seed data)
 docker-compose.yml One command to run the whole stack
+run-local-mac.sh   Starts native Parakeet-MLX + Kokoro servers on Apple Silicon
 ```
 
 ## Prerequisites
 
 - Docker + Docker Compose
-- An **OpenAI** API key (covers STT, LLM, and TTS)
+- An **OpenAI** API key (the LLM always; STT/TTS when their provider is `openai`)
+- *(Optional, for local STT/TTS)* an Apple Silicon Mac with `uv` + `ffmpeg` — see below
 
 ## Run it
 
@@ -56,6 +61,48 @@ Service ports: web `3000`, token server `8080`, reservation API `8000`
 
 > Defaults: `OPENAI_MODEL=gpt-4o`, `OPENAI_STT_MODEL=gpt-4o-transcribe`,
 > `OPENAI_TTS_MODEL=gpt-4o-mini-tts`, `OPENAI_TTS_VOICE=alloy` — override in `.env`.
+
+## Running STT/TTS locally on your Mac (M4 Max) — cut the per-minute cost
+
+Keep **GPT‑4o** as the brain (complimentary daily tokens), and move the two
+per-minute stages — speech-to-text and text-to-speech — onto your machine:
+
+- **STT:** **Whisper-large-v3** via **MLX**, served by `mlx-openai-server` on
+  `:8816` with an OpenAI-compatible `/v1/audio/transcriptions` (binds `0.0.0.0`,
+  no `numba`). Parakeet would edge it on accuracy, but its only OpenAI-compatible
+  server (`parakeet-api`) hard-pins an ancient `numba`/`llvmlite` that won't build
+  on modern Python — so Whisper-large-v3 on MLX is the clean, fast choice here.
+  Swap `STT_MODEL_PATH=mlx-community/whisper-large-v3-turbo` for lower latency.
+- **TTS:** **Kokoro** (82M, Apache-2.0) via **fastkokoro** (ONNX Runtime) on
+  `:8880`, OpenAI-compatible `/v1/audio/speech`, serving the model as `kokoro`
+  (binds `0.0.0.0`). Note: `uvx kokoro-fastapi` is **not** a real package — the
+  remsky Kokoro-FastAPI project is Docker/clone-only, so `fastkokoro` is the
+  pip-installable server used here.
+
+**Why these run outside Docker:** Docker Desktop on a Mac runs containers in a
+Linux VM with **no access to the Apple GPU**, so a containerized model falls back
+to CPU. The two speech servers therefore run **natively on the host**; the agent
+stays in Docker and reaches them at `host.docker.internal` (wired in
+`docker-compose.yml`).
+
+```bash
+# 1) Start the speech servers natively (first run downloads models):
+brew install ffmpeg                              # once
+./run-local-mac.sh                               # starts Parakeet :8816 + Kokoro :8880
+
+# 2) In another terminal, run the stack with the local providers:
+STT_PROVIDER=local TTS_PROVIDER=local docker compose up --build
+```
+
+Mix and match — e.g. local STT but OpenAI TTS: `STT_PROVIDER=local TTS_PROVIDER=openai`.
+You can also set `STT_PROVIDER` / `TTS_PROVIDER` (and `LOCAL_TTS_VOICE`, Kokoro
+voices look like `af_alloy`, `am_adam`, …) in `.env` instead of inline. A/B the
+two by flipping these and listening — no code changes.
+
+> First-run notes: model downloads take a minute; `curl http://localhost:8816/health`
+> and `curl http://localhost:8880/health` should return OK before you place a call.
+> Whisper-family STT isn't streaming, but the session's **Silero VAD** segments
+> speech and feeds each turn to the endpoint, so the chunked pattern works as-is.
 
 ## Test it
 
@@ -101,7 +148,7 @@ slot. Swap `reservation-api/app/availability.py` for a real provider
     `Agent`, `@function_tool`). If `pip` pulls a different major, reconcile the
     imports — the pipeline shape is unchanged.
   - **`web/`** uses `@livekit/components-react` 2.x (`useVoiceAssistant`,
-    `useCombinedTranscriptions`). Verify hook names against the installed version.
+    `useTranscriptions`). Verify hook names against the installed version.
   - Confirm the OpenAI model ids in `.env` are current (STT `gpt-4o-transcribe`,
     LLM `gpt-4o`, TTS `gpt-4o-mini-tts`).
 
