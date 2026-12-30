@@ -54,10 +54,14 @@ services:
 
   agent:
     build: ./agent
-    # Lets the containerized worker reach speech servers running natively on the
-    # Mac host (Parakeet-MLX :8816, Kokoro-FastAPI :8880). On Docker Desktop for
-    # Mac host.docker.internal resolves already; the mapping makes it explicit
-    # and portable.
+    # Opt-in only. By default the agent runs NATIVELY on the Mac via
+    # ./run-agent-mac.sh — cheaper and lower-latency than a container, and it
+    # reaches everything over localhost. To run it in Docker instead:
+    #   docker compose --profile docker-agent up --build
+    profiles: ["docker-agent"]
+    # When run in Docker, reach the native speech servers (Whisper :8816,
+    # fastkokoro :8880) on the Mac host. host.docker.internal resolves on Docker
+    # Desktop for Mac; the mapping makes it explicit and portable.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:

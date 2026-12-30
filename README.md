@@ -19,10 +19,13 @@ run everything on your **OpenAI** key:
 
 - **LLM = OpenAI GPT‑4o** always (so it runs on your complimentary daily tokens).
 - **STT + TTS are switchable per stage** via `STT_PROVIDER` / `TTS_PROVIDER`:
-  `openai` (cloud, the default) or `local` (self-hosted on your Mac — Parakeet‑MLX
-  for STT, Kokoro for TTS). Both paths use the same LiveKit `openai` plugin; local
-  is just a `base_url` swap, so there's one code path, not two. See
-  **“Running STT/TTS locally on your Mac”** below.
+  `openai` (cloud) or `local` (self-hosted on your Mac — Whisper‑large‑v3 via MLX
+  for STT, Kokoro via fastkokoro for TTS). Both paths use the same LiveKit
+  `openai` plugin; local is just a `base_url` swap, so there's one code path, not
+  two. See **“Running STT/TTS locally on your Mac”** below.
+- **The agent runs natively** (`./run-agent-mac.sh`), not in a container — cheaper
+  and lower latency. It's excluded from the default `docker compose up`; the
+  `docker-agent` compose profile still runs it in Docker if you want.
 - **LiveKit self-hosted** (runs in compose), **Postgres** for storage.
 - Lower latency alternative, if you want it: OpenAI's **Realtime API**
   (speech-to-speech) via `openai.realtime.RealtimeModel` — one model instead of
@@ -37,7 +40,8 @@ token-server/      Mints LiveKit JWTs for the browser
 web/               React + LiveKit SDK: mic + live transcript
 data/              restaurants.csv (seed data)
 docker-compose.yml One command to run the whole stack
-run-local-mac.sh   Starts native Parakeet-MLX + Kokoro servers on Apple Silicon
+run-local-mac.sh   Starts native Whisper (mlx-openai-server) + Kokoro (fastkokoro) servers
+run-agent-mac.sh   Runs the agent natively (default; cheaper than a container)
 ```
 
 ## Prerequisites
@@ -48,13 +52,23 @@ run-local-mac.sh   Starts native Parakeet-MLX + Kokoro servers on Apple Silicon
 
 ## Run it
 
+The agent runs natively; everything else runs in Docker. Two steps:
+
 ```bash
-cp .env.example .env         # then paste in your OpenAI key
-docker compose up --build
+cp .env.example .env         # paste in your OpenAI key
+docker compose up --build    # stack WITHOUT the agent (postgres, livekit, reservation-api, token-server, web)
+./run-agent-mac.sh           # the agent, natively
 ```
+
+`.env` ships with `STT_PROVIDER`/`TTS_PROVIDER=local`, so also start the speech
+servers (`./run-local-mac.sh`) — see the Mac section below. To use OpenAI cloud
+STT/TTS instead, set both to `openai` and skip the speech servers.
 
 Then open **http://localhost:3000**, click **Start call**, allow the microphone,
 and talk. (Chrome/Edge recommended for mic + WebRTC.)
+
+Prefer everything in containers (agent included)? One command:
+`docker compose --profile docker-agent up --build`.
 
 Service ports: web `3000`, token server `8080`, reservation API `8000`
 (`/docs` for Swagger), LiveKit `7880`, Postgres `5432`.
@@ -79,25 +93,35 @@ per-minute stages — speech-to-text and text-to-speech — onto your machine:
   remsky Kokoro-FastAPI project is Docker/clone-only, so `fastkokoro` is the
   pip-installable server used here.
 
-**Why these run outside Docker:** Docker Desktop on a Mac runs containers in a
-Linux VM with **no access to the Apple GPU**, so a containerized model falls back
-to CPU. The two speech servers therefore run **natively on the host**; the agent
-stays in Docker and reaches them at `host.docker.internal` (wired in
-`docker-compose.yml`).
+**Why the speech servers run outside Docker:** Docker Desktop on a Mac runs
+containers in a Linux VM with **no access to the Apple GPU**, so a containerized
+model falls back to CPU. They therefore run **natively on the host**.
+
+**The agent also runs natively** — a container for it is pure overhead, so it's
+excluded from the default `docker compose up` and launched with
+`./run-agent-mac.sh`, reaching everything over `localhost`. (To run it in Docker
+instead: `docker compose --profile docker-agent up --build`.)
+
+Three terminals:
 
 ```bash
-# 1) Start the speech servers natively (first run downloads models):
-brew install ffmpeg                              # once
-./run-local-mac.sh                               # starts Parakeet :8816 + Kokoro :8880
+brew install ffmpeg                       # once
 
-# 2) In another terminal, run the stack with the local providers:
-STT_PROVIDER=local TTS_PROVIDER=local docker compose up --build
+# 1) The stack WITHOUT the agent (postgres, livekit, reservation-api, token-server, web):
+docker compose up --build
+
+# 2) The native speech servers (first run downloads models):
+./run-local-mac.sh                        # Whisper :8816 + Kokoro :8880
+
+# 3) The agent, natively (reads OPENAI_API_KEY + provider toggles from .env):
+./run-agent-mac.sh                        # `./run-agent-mac.sh start` for production mode
 ```
 
-Mix and match — e.g. local STT but OpenAI TTS: `STT_PROVIDER=local TTS_PROVIDER=openai`.
-You can also set `STT_PROVIDER` / `TTS_PROVIDER` (and `LOCAL_TTS_VOICE`, Kokoro
-voices look like `af_alloy`, `am_adam`, …) in `.env` instead of inline. A/B the
-two by flipping these and listening — no code changes.
+Mix and match providers — e.g. local STT but OpenAI TTS:
+`STT_PROVIDER=local TTS_PROVIDER=openai ./run-agent-mac.sh`. You can also set
+`STT_PROVIDER` / `TTS_PROVIDER` (and `LOCAL_TTS_VOICE`; Kokoro voices look like
+`af_alloy`, `am_adam`, …) in `.env`. A/B by flipping these and listening — no
+code changes.
 
 > First-run notes: model downloads take a minute; `curl http://localhost:8816/health`
 > and `curl http://localhost:8880/health` should return OK before you place a call.
