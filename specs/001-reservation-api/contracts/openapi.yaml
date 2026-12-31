@@ -1,0 +1,174 @@
+openapi: 3.1.0
+info:
+  title: Annapurna reservation tools
+  version: 1.0.0
+  description: >
+    The four tool endpoints the agent calls, plus health and a bookings read.
+    This contract is the source of truth for request/response shapes; each
+    operation has a contract test under reservation-api/tests/.
+servers:
+  - url: http://localhost:8000
+paths:
+  /health:
+    get:
+      operationId: health
+      summary: Liveness probe
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+  /tools/find_restaurants:
+    post:
+      operationId: findRestaurants
+      summary: Count + cuisines for a city, or a ranked list for a cuisine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [city]
+              properties:
+                city: { type: string, example: Austin }
+                cuisine: { type: [string, "null"], example: Japanese }
+                limit: { type: integer, default: 8, minimum: 1, maximum: 50 }
+      responses:
+        "200":
+          description: Matches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  city: { type: string }
+                  cuisine: { type: [string, "null"] }
+                  total: { type: integer }
+                  cuisines_available:
+                    type: array
+                    items: { type: string }
+                  restaurants:
+                    type: array
+                    items: { $ref: "#/components/schemas/RestaurantSummary" }
+  /tools/restaurant_details:
+    post:
+      operationId: restaurantDetails
+      summary: Full details for one restaurant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id]
+              properties:
+                restaurant_id: { type: string }
+      responses:
+        "200":
+          description: Found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestaurantDetail" }
+        "404":
+          description: No such restaurant
+  /tools/check_availability:
+    post:
+      operationId: checkAvailability
+      summary: Is a table for N free at a slot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id, party_size]
+              properties:
+                restaurant_id: { type: string }
+                party_size: { type: integer, minimum: 1 }
+                time_slot: { type: [string, "null"], example: "19:00" }
+                reservation_date: { type: [string, "null"], format: date }
+      responses:
+        "200":
+          description: Availability verdict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available: { type: boolean }
+                  seats_left: { type: integer }
+                  time_slot: { type: string }
+  /tools/book_table:
+    post:
+      operationId: bookTable
+      summary: Book after explicit confirmation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id, party_size, guest_name]
+              properties:
+                restaurant_id: { type: string }
+                party_size: { type: integer, minimum: 1 }
+                guest_name: { type: string }
+                time_slot: { type: [string, "null"] }
+                reservation_date: { type: [string, "null"], format: date }
+      responses:
+        "200":
+          description: Booked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  confirmation_id: { type: string, example: CONF-1A2B3C4D }
+                  status: { type: string, example: confirmed }
+        "409":
+          description: Slot is full
+  /bookings:
+    get:
+      operationId: listBookings
+      summary: Read bookings (debug / QA)
+      responses:
+        "200":
+          description: All bookings
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Booking" }
+components:
+  schemas:
+    RestaurantSummary:
+      type: object
+      properties:
+        restaurant_id: { type: string }
+        name: { type: string }
+        rating: { type: [number, "null"] }
+        review_count: { type: [integer, "null"] }
+        average_meal_price: { type: [number, "null"] }
+    RestaurantDetail:
+      allOf:
+        - $ref: "#/components/schemas/RestaurantSummary"
+        - type: object
+          properties:
+            city: { type: string }
+            cuisine: { type: string }
+            price_range: { type: [string, "null"] }
+            seating_capacity: { type: [integer, "null"] }
+    Booking:
+      type: object
+      properties:
+        confirmation_id: { type: string }
+        restaurant_id: { type: string }
+        guest_name: { type: string }
+        party_size: { type: integer }
+        reservation_date: { type: [string, "null"], format: date }
+        time_slot: { type: string }
+        status: { type: string }
