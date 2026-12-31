@@ -4,16 +4,18 @@ Pipeline: STT -> LLM (GPT, + tools) -> TTS, with Silero VAD and LiveKit turn
 detection for natural, interruptible turns. The LLM calls the function tools
 below, which proxy to the FastAPI reservation service.
 
-STT and TTS are each switchable between two providers via env vars:
-  STT_PROVIDER / TTS_PROVIDER = "openai"  -> OpenAI cloud (default)
-                              = "local"   -> self-hosted, OpenAI-compatible
-                                             endpoints (Parakeet-MLX STT,
-                                             Kokoro-FastAPI TTS) running on the
-                                             host. In Docker, the host is
-                                             reached at host.docker.internal.
-The LLM always uses OpenAI (gpt-4o) so it can run on complimentary daily tokens.
+All three stages (STT, LLM, TTS) are independently switchable via env vars:
+  STT_PROVIDER / LLM_PROVIDER / TTS_PROVIDER
+      = "openai"  -> OpenAI cloud (default)
+      = "local"   -> self-hosted, OpenAI-compatible endpoints: Whisper
+                     (mlx-openai-server) for STT, a model served by Ollama for the
+                     LLM, Kokoro (fastkokoro) for TTS. Defaults target localhost
+                     (the agent runs natively); the docker-agent compose profile
+                     overrides the URLs to host.docker.internal.
 Because every stage speaks the OpenAI API, the local path is just a base_url
-swap on the same `openai` plugin — no extra plugins, one code path.
+swap on the same `openai` plugin — no extra plugins, one code path. Setting
+LLM_PROVIDER=local runs the dialog brain on a free, self-hosted model (zero
+per-token cost); the chosen model MUST support function/tool calling.
 
 NOTE: the LiveKit Agents API evolves quickly. This targets the 1.x line
 (AgentSession / Agent / function_tool). If `pip install` pulls a different major,
@@ -46,22 +48,43 @@ log = logging.getLogger("annapurna")
 
 # --- Provider selection (per stage) ---
 STT_PROVIDER = os.getenv("STT_PROVIDER", "openai").lower()  # "openai" | "local"
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai").lower()  # "openai" | "local"
 TTS_PROVIDER = os.getenv("TTS_PROVIDER", "openai").lower()  # "openai" | "local"
 
 # --- OpenAI (cloud) ---
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")          # the dialog brain (always OpenAI)
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")          # the dialog brain when LLM_PROVIDER=openai
 OPENAI_STT_MODEL = os.getenv("OPENAI_STT_MODEL", "gpt-4o-transcribe")
 OPENAI_TTS_MODEL = os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
 OPENAI_TTS_VOICE = os.getenv("OPENAI_TTS_VOICE", "alloy")   # alloy, echo, shimmer, ...
 
-# --- Local, self-hosted, OpenAI-compatible endpoints (run natively on the Mac) ---
+# --- Local, self-hosted, OpenAI-compatible endpoints ---
+# Defaults are localhost because the agent runs natively; the docker-agent compose
+# profile overrides each URL to host.docker.internal (which only resolves inside a
+# container). Do NOT put host.docker.internal in .env for a native run — it fails
+# with "[Errno 8] nodename nor servname provided, or not known".
 # Whisper-large-v3 (MLX) via mlx-openai-server (port 8816, /v1/audio/transcriptions).
-LOCAL_STT_BASE_URL = os.getenv("LOCAL_STT_BASE_URL", "http://host.docker.internal:8816/v1")
+LOCAL_STT_BASE_URL = os.getenv("LOCAL_STT_BASE_URL", "http://localhost:8816/v1")
 LOCAL_STT_MODEL = os.getenv("LOCAL_STT_MODEL", "whisper")    # must match the server's --served-model-name
 # Kokoro via Kokoro-FastAPI (default port 8880, /v1/audio/speech).
-LOCAL_TTS_BASE_URL = os.getenv("LOCAL_TTS_BASE_URL", "http://host.docker.internal:8880/v1")
+LOCAL_TTS_BASE_URL = os.getenv("LOCAL_TTS_BASE_URL", "http://localhost:8880/v1")
 LOCAL_TTS_MODEL = os.getenv("LOCAL_TTS_MODEL", "kokoro")
 LOCAL_TTS_VOICE = os.getenv("LOCAL_TTS_VOICE", "af_alloy")   # Kokoro voices: af_*, am_*, bf_*, ...
+# Local dialog brain via Ollama's OpenAI-compatible endpoint (default port 11434).
+# The model MUST support tool calling (e.g. llama3.1, qwen2.5). `ollama pull <model>` first.
+LOCAL_LLM_BASE_URL = os.getenv("LOCAL_LLM_BASE_URL", "http://localhost:11434/v1")
+LOCAL_LLM_MODEL = os.getenv("LOCAL_LLM_MODEL", "qwen2.5:14b")  # strong tool-calling; llama3.1:8b is lighter/faster
+
+
+def _build_llm():
+    if LLM_PROVIDER == "local":
+        log.info("LLM provider: local (%s @ %s)", LOCAL_LLM_MODEL, LOCAL_LLM_BASE_URL)
+        return openai.LLM(
+            model=LOCAL_LLM_MODEL,
+            base_url=LOCAL_LLM_BASE_URL,
+            api_key=os.getenv("LOCAL_LLM_API_KEY", "ollama"),
+        )
+    log.info("LLM provider: openai (%s)", OPENAI_MODEL)
+    return openai.LLM(model=OPENAI_MODEL)
 
 
 def _build_stt():
@@ -156,7 +179,7 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
     session = AgentSession(
         stt=_build_stt(),
-        llm=openai.LLM(model=OPENAI_MODEL),
+        llm=_build_llm(),
         tts=_build_tts(),
         vad=silero.VAD.load(),
         **({"turn_detection": _TURN} if _TURN is not None else {}),

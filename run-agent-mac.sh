@@ -37,9 +37,22 @@ export LIVEKIT_API_KEY="${LIVEKIT_API_KEY:-devkey}"
 export LIVEKIT_API_SECRET="${LIVEKIT_API_SECRET:-secret}"
 export RESERVATION_API_URL="${RESERVATION_API_URL:-http://localhost:8000}"
 export STT_PROVIDER="${STT_PROVIDER:-local}"
+export LLM_PROVIDER="${LLM_PROVIDER:-local}"
 export TTS_PROVIDER="${TTS_PROVIDER:-local}"
 export LOCAL_STT_BASE_URL="${LOCAL_STT_BASE_URL:-http://localhost:8816/v1}"
 export LOCAL_TTS_BASE_URL="${LOCAL_TTS_BASE_URL:-http://localhost:8880/v1}"
+# Native agent -> Ollama on localhost (not host.docker.internal).
+export LOCAL_LLM_BASE_URL="${LOCAL_LLM_BASE_URL:-http://localhost:11434/v1}"
+export LOCAL_LLM_MODEL="${LOCAL_LLM_MODEL:-qwen2.5:14b}"
+
+# Preflight: if the brain is local, make sure Ollama is up and the model is pulled.
+if [[ "$LLM_PROVIDER" == "local" ]]; then
+  if ! curl -sf "${LOCAL_LLM_BASE_URL%/v1}/api/tags" >/dev/null 2>&1; then
+    echo "WARNING: Ollama not reachable at ${LOCAL_LLM_BASE_URL%/v1} — start it with 'ollama serve'." >&2
+  elif ! curl -sf "${LOCAL_LLM_BASE_URL%/v1}/api/tags" | grep -q "\"${LOCAL_LLM_MODEL%%:*}"; then
+    echo "WARNING: model '$LOCAL_LLM_MODEL' not found in Ollama — run 'ollama pull $LOCAL_LLM_MODEL'." >&2
+  fi
+fi
 
 # Isolated venv on the pinned Python with the agent's deps.
 VENV="$SCRIPT_DIR/.agent-venv"
@@ -50,6 +63,6 @@ cd "$SCRIPT_DIR/agent"
 # Pre-fetch Silero VAD + turn-detector models (no-op if already cached).
 "$VENV/bin/python" agent.py download-files || true
 
-echo "Agent provider: STT=$STT_PROVIDER TTS=$TTS_PROVIDER | LiveKit=$LIVEKIT_URL | API=$RESERVATION_API_URL"
+echo "Agent providers: STT=$STT_PROVIDER LLM=$LLM_PROVIDER TTS=$TTS_PROVIDER | LiveKit=$LIVEKIT_URL | API=$RESERVATION_API_URL"
 echo "Starting worker ($RUN_MODE). Open http://localhost:3000 and click Start call."
 exec "$VENV/bin/python" agent.py "$RUN_MODE"

@@ -17,12 +17,15 @@ a **FastAPI + PostgreSQL** service seeded from your `restaurants.csv`.
 You chose **web app + open-source self-hosted + production-ready**, and asked to
 run everything on your **OpenAI** key:
 
-- **LLM = OpenAI GPT‑4o** always (so it runs on your complimentary daily tokens).
-- **STT + TTS are switchable per stage** via `STT_PROVIDER` / `TTS_PROVIDER`:
-  `openai` (cloud) or `local` (self-hosted on your Mac — Whisper‑large‑v3 via MLX
-  for STT, Kokoro via fastkokoro for TTS). Both paths use the same LiveKit
+- **All three stages are switchable per stage** via `STT_PROVIDER`,
+  `LLM_PROVIDER`, `TTS_PROVIDER`: `openai` (cloud) or `local` (self-hosted on your
+  Mac — Whisper‑large‑v3 via MLX for STT, a tool-capable model via Ollama for the
+  brain, Kokoro via fastkokoro for TTS). Every stage uses the same LiveKit
   `openai` plugin; local is just a `base_url` swap, so there's one code path, not
-  two. See **“Running STT/TTS locally on your Mac”** below.
+  two. See **“Running the models locally on your Mac”** below.
+- **Fully local = zero API cost.** With all three set to `local`, nothing goes to
+  a paid API and no audio leaves the machine. Set a stage to `openai` only if you
+  want the cloud version of it.
 - **The agent runs natively** (`./run-agent-mac.sh`), not in a container — cheaper
   and lower latency. It's excluded from the default `docker compose up`; the
   `docker-agent` compose profile still runs it in Docker if you want.
@@ -47,7 +50,8 @@ run-agent-mac.sh   Runs the agent natively (default; cheaper than a container)
 ## Prerequisites
 
 - Docker + Docker Compose
-- An **OpenAI** API key (the LLM always; STT/TTS when their provider is `openai`)
+- An **OpenAI** API key only if any stage is set to `openai` (fully local needs none)
+- *(Local brain)* **Ollama** with a tool-capable model pulled (`ollama pull qwen2.5:14b`)
 - *(Optional, for local STT/TTS)* an Apple Silicon Mac with `uv` + `ffmpeg` — see below
 
 ## Run it
@@ -76,11 +80,21 @@ Service ports: web `3000`, token server `8080`, reservation API `8000`
 > Defaults: `OPENAI_MODEL=gpt-4o`, `OPENAI_STT_MODEL=gpt-4o-transcribe`,
 > `OPENAI_TTS_MODEL=gpt-4o-mini-tts`, `OPENAI_TTS_VOICE=alloy` — override in `.env`.
 
-## Running STT/TTS locally on your Mac (M4 Max) — cut the per-minute cost
+## Running the models locally on your Mac (M4 Max) — zero API cost
 
-Keep **GPT‑4o** as the brain (complimentary daily tokens), and move the two
-per-minute stages — speech-to-text and text-to-speech — onto your machine:
+Move all three stages onto your machine. A note on the brain first:
 
+> **"But OpenAI says I have millions of free tokens."** That free daily allowance
+> is narrower than it looks — it generally covers only certain models, caps per
+> day, and excludes some usage — so a tool-calling agent on `gpt-4o` can still be
+> billed while the counter shows free tokens. Running the brain locally removes
+> the LLM cost outright.
+
+- **LLM (brain):** a tool-capable model served by **Ollama** on `:11434`
+  (OpenAI-compatible `/v1`). Default `qwen2.5:14b` (strong tool-calling, good on a
+  16GB+ Mac); `llama3.1:8b` is a lighter/faster fallback. The model MUST support
+  function calling, since the agent lives or dies by its tool calls. Set up once:
+  `ollama pull qwen2.5:14b`, and make sure `ollama serve` is running.
 - **STT:** **Whisper-large-v3** via **MLX**, served by `mlx-openai-server` on
   `:8816` with an OpenAI-compatible `/v1/audio/transcriptions` (binds `0.0.0.0`,
   no `numba`). Parakeet would edge it on accuracy, but its only OpenAI-compatible
@@ -106,6 +120,7 @@ Three terminals:
 
 ```bash
 brew install ffmpeg                       # once
+ollama pull qwen2.5:14b                    # once, for the local brain; keep `ollama serve` running
 
 # 1) The stack WITHOUT the agent (postgres, livekit, reservation-api, token-server, web):
 docker compose up --build
@@ -113,13 +128,14 @@ docker compose up --build
 # 2) The native speech servers (first run downloads models):
 ./run-local-mac.sh                        # Whisper :8816 + Kokoro :8880
 
-# 3) The agent, natively (reads OPENAI_API_KEY + provider toggles from .env):
+# 3) The agent, natively (reads provider toggles from .env; warns if Ollama/model is missing):
 ./run-agent-mac.sh                        # `./run-agent-mac.sh start` for production mode
 ```
 
-Mix and match providers — e.g. local STT but OpenAI TTS:
-`STT_PROVIDER=local TTS_PROVIDER=openai ./run-agent-mac.sh`. You can also set
-`STT_PROVIDER` / `TTS_PROVIDER` (and `LOCAL_TTS_VOICE`; Kokoro voices look like
+Mix and match providers — e.g. local brain + local speech but OpenAI TTS:
+`LLM_PROVIDER=local STT_PROVIDER=local TTS_PROVIDER=openai ./run-agent-mac.sh`.
+You can also set `STT_PROVIDER` / `LLM_PROVIDER` / `TTS_PROVIDER` (and
+`LOCAL_LLM_MODEL`, `LOCAL_TTS_VOICE`; Kokoro voices look like
 `af_alloy`, `am_adam`, …) in `.env`. A/B by flipping these and listening — no
 code changes.
 

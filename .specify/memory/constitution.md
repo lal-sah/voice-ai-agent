@@ -1,5 +1,9 @@
 <!--
 Sync Impact Report
+- Version: 1.0.0 -> 1.1.0 (feature 004: dialog brain is now provider-swappable)
+- Amended: Runtime Constraints — the LLM is no longer fixed to a cloud provider;
+  any OpenAI-compatible, tool-capable model (cloud or self-hosted) is valid.
+  Supersedes spec 003 FR-006. Article II (provider-agnostic) unchanged.
 - Version: 0.0.0 -> 1.0.0 (initial ratification)
 - Principles defined: I Spec-first delivery, II Provider-agnostic pipeline,
   III Tool-boundary integrity, IV Deterministic, testable core,
@@ -60,7 +64,9 @@ that writes reservations without this guarantee is incomplete.
 
 ## Runtime Constraints
 
-- The LLM dialog brain is OpenAI GPT-class; speech stages are swappable.
+- All three stages (STT, LLM, TTS) are provider-swappable by configuration. The
+  dialog brain may be a cloud GPT-class model or a self-hosted, tool-capable model
+  (e.g. via Ollama); whatever is chosen MUST support function calling.
 - On Apple Silicon, GPU-bound speech models run natively (no container), because
   Docker on macOS has no Metal access. Stateless, GPU-free services run in Docker.
 - Dev credentials (LiveKit dev keys, open CORS, default Postgres password) are
@@ -96,4 +102,4 @@ Compliance is reviewed at every `/plan` (the Constitution Check) and every
 `/analyze`. Complexity that violates a principle must be justified in writing or
 removed; "it was easier" is not a justification.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-30 | **Last amended**: 2026-12-30
+**Version**: 1.1.0 | **Ratified**: 2026-12-30 | **Last amended**: 2026-12-30
